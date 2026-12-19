@@ -1,6 +1,6 @@
 ; =====================================================================
-; МОДУЛЬ ВВОДА С КЛАВИАТУРЫ (UEFI ConIn)
-; Возвращает: RAX = 0 (Enter), RAX = 1 (Esc)
+; МОДУЛЬ ВВОДА С КЛАВИАТУРЫ (UEFI ConIn + BootServices->WaitForEvent)
+; Поддерживает цифры, +, -, *, /, скобки, '=', '!', 'x'/'X', Backspace и Esc
 ; =====================================================================
 
 read_line:
@@ -10,14 +10,17 @@ read_line:
     sub rsp, 32
 
     lea rdi, [input_buf]
-    xor r12, r12                ; R12 = счётчик введённых символов
+    xor r12, r12
 
 .next_key:
-    pause                       ; Снижаем нагрузку на процессор в цикле ожидания
-    mov rcx, 1
+    ; Ждём событие нажатия клавиши без загрузки процессора на 100%
+    mov rax, [boot_services]
+    mov rcx, 1                  ; NumberOfEvents = 1
     mov rdx, [con_in]
-    add rdx, 16                 ; ConIn->WaitForKey
-    ; Прямой опрос без зависающего WaitForEvent на реальном железе:
+    add rdx, 16                 ; &ConIn->WaitForKey
+    lea r8, [wait_index]
+    call qword [rax + 96]       ; BootServices->WaitForEvent
+
     mov rcx, [con_in]
     lea rdx, [key_struct]
     call qword [rcx + 8]        ; ConIn->ReadKeyStroke
@@ -27,27 +30,23 @@ read_line:
     movzx rdx, word [key_struct]     ; ScanCode
     movzx rbx, word [key_struct + 2] ; UnicodeChar
 
-    ; Клавиша Esc (ScanCode 0x0017)
-    cmp dx, 0x0017
+    cmp dx, 0x0017              ; Esc -> выход к запуску ОС
     je .pressed_esc
 
-    ; Клавиша Delete (ScanCode 0x0008)
-    cmp dx, 0x0008
+    cmp dx, 0x0008              ; Delete
     je .pressed_backspace
 
-    ; Клавиша Enter (CR 0x000D или LF 0x000A)
-    cmp bx, 0x000D
+    cmp bx, 0x000D              ; Enter (CR)
     je .pressed_enter
-    cmp bx, 0x000A
+    cmp bx, 0x000A              ; Enter (LF)
     je .pressed_enter
 
-    ; Клавиша Backspace (BS 0x0008 или DEL 0x007F)
-    cmp bx, 0x0008
+    cmp bx, 0x0008              ; Backspace (BS)
     je .pressed_backspace
-    cmp bx, 0x007F
+    cmp bx, 0x007F              ; Backspace (DEL)
     je .pressed_backspace
 
-    ; Разрешённые символы: пробел, скобки '(', ')', операторы '+', '-', '*', '/', цифры '0'..'9'
+    ; Допустимые символы
     cmp bx, ' '
     je .valid_char
     cmp bx, '('
@@ -61,6 +60,14 @@ read_line:
     cmp bx, '*'
     je .valid_char
     cmp bx, '/'
+    je .valid_char
+    cmp bx, '='
+    je .valid_char
+    cmp bx, '!'
+    je .valid_char
+    cmp bx, 'x'
+    je .valid_char
+    cmp bx, 'X'
     je .valid_char
     cmp bx, '0'
     jb .next_key
